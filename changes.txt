@@ -1,0 +1,397 @@
+diff --git a/build.gradle b/build.gradle
+index 5d519ee5..07f6da5e 100644
+--- a/build.gradle
++++ b/build.gradle
+@@ -23,6 +23,12 @@ base {
+     archivesName = 'portalmod'
+ }
+ 
++def isMacArm64 = System.getProperty('os.name').toLowerCase(java.util.Locale.ROOT).contains('mac') &&
++        ['aarch64', 'arm64'].contains(System.getProperty('os.arch').toLowerCase(java.util.Locale.ROOT))
++def lwjglVersion = '3.3.1'
++def lwjglModules = ['lwjgl', 'lwjgl-glfw', 'lwjgl-jemalloc', 'lwjgl-openal', 'lwjgl-opengl', 'lwjgl-stb', 'lwjgl-tinyfd']
++def macArm64LwjglNativeDir = layout.buildDirectory.dir('lwjgl-natives/macos-arm64')
++
+ java {
+     toolchain.languageVersion = JavaLanguageVersion.of(8)
+ }
+@@ -41,6 +47,11 @@ minecraft {
+             property 'forge.logging.markers', 'REGISTRIES'
+             property 'forge.logging.console.level', 'debug'
+ 
++            if (isMacArm64) {
++                jvmArg "-Dorg.lwjgl.librarypath=${macArm64LwjglNativeDir.get().asFile.absolutePath}"
++                jvmArg "-Djava.library.path=${macArm64LwjglNativeDir.get().asFile.absolutePath}"
++            }
++
+             mods {
+                 portalmod {
+                     source sourceSets.main
+@@ -75,9 +86,49 @@ repositories {
+ //    maven { url = 'https://repo.spongepowered.org/maven' } // mixin
+ }
+ 
++configurations {
++    macArm64LwjglNatives
++}
++
++configurations.configureEach {
++    if (isMacArm64) {
++        resolutionStrategy.eachDependency { details ->
++            if (details.requested.group == 'org.lwjgl' && lwjglModules.contains(details.requested.name)) {
++                details.useVersion lwjglVersion
++                details.because 'Minecraft 1.16.5 ships Intel-only macOS LWJGL natives; Apple Silicon needs arm64 natives.'
++            }
++        }
++    }
++}
++
+ dependencies {
+     minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
+     annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
++
++    if (isMacArm64) {
++        lwjglModules.each { module ->
++            macArm64LwjglNatives "org.lwjgl:${module}:${lwjglVersion}:natives-macos-arm64"
++            runtimeOnly "org.lwjgl:${module}:${lwjglVersion}:natives-macos-arm64"
++        }
++    }
++}
++
++tasks.register('extractMacArm64LwjglNatives', Copy) {
++    onlyIf { isMacArm64 }
++    from { configurations.macArm64LwjglNatives.collect { zipTree(it) } }
++    include '**/*.dylib'
++    eachFile { details ->
++        details.path = details.name
++    }
++    includeEmptyDirs = false
++    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
++    into macArm64LwjglNativeDir
++}
++
++tasks.withType(JavaExec).configureEach {
++    if (isMacArm64) {
++        dependsOn tasks.named('extractMacArm64LwjglNatives')
++    }
+ }
+ 
+ // This block of code expands all declared replace properties in the specified resource targets.
+diff --git a/src/main/resources/assets/portalmod/shaders/blit/blit.fsh b/src/main/resources/assets/portalmod/shaders/blit/blit.fsh
+index 93748f77..ed388abf 100644
+--- a/src/main/resources/assets/portalmod/shaders/blit/blit.fsh
++++ b/src/main/resources/assets/portalmod/shaders/blit/blit.fsh
+@@ -1,10 +1,9 @@
+-#version 130
++#version 120
+ 
+ uniform sampler2D texture;
+ 
+-in vec2 coords;
+-out vec4 color;
++varying vec2 coords;
+ 
+ void main() {
+-    color = texture2D(texture, coords);
+-}
+\ No newline at end of file
++    gl_FragColor = texture2D(texture, coords);
++}
+diff --git a/src/main/resources/assets/portalmod/shaders/blit/blit.vsh b/src/main/resources/assets/portalmod/shaders/blit/blit.vsh
+index fe8f14a5..0c74ea4a 100644
+--- a/src/main/resources/assets/portalmod/shaders/blit/blit.vsh
++++ b/src/main/resources/assets/portalmod/shaders/blit/blit.vsh
+@@ -1,9 +1,9 @@
+-#version 130
++#version 120
+ 
+-in vec3 position;
+-out vec2 coords;
++attribute vec3 position;
++varying vec2 coords;
+ 
+ void main() {
+     coords = gl_MultiTexCoord0.xy;
+     gl_Position = vec4(position, 1.);
+-}
+\ No newline at end of file
++}
+diff --git a/src/main/resources/assets/portalmod/shaders/gui/blit.fsh b/src/main/resources/assets/portalmod/shaders/gui/blit.fsh
+index 35035e60..2b15fe2b 100644
+--- a/src/main/resources/assets/portalmod/shaders/gui/blit.fsh
++++ b/src/main/resources/assets/portalmod/shaders/gui/blit.fsh
+@@ -1,11 +1,10 @@
+-#version 130
++#version 120
+ 
+ uniform sampler2D texture;
+ 
+-in vec2 coords;
+-out vec4 color;
++varying vec2 coords;
+ 
+ void main() {
+-    color = texture2D(texture, coords);
+-    color.a = (1. - pow(abs(coords.x), 10.)) * (1. - pow(abs(coords.y), 10.));
+-}
+\ No newline at end of file
++    gl_FragColor = texture2D(texture, coords);
++    gl_FragColor.a = (1. - pow(abs(coords.x), 10.)) * (1. - pow(abs(coords.y), 10.));
++}
+diff --git a/src/main/resources/assets/portalmod/shaders/gui/blit.vsh b/src/main/resources/assets/portalmod/shaders/gui/blit.vsh
+index a2172eb7..b524999f 100644
+--- a/src/main/resources/assets/portalmod/shaders/gui/blit.vsh
++++ b/src/main/resources/assets/portalmod/shaders/gui/blit.vsh
+@@ -1,13 +1,13 @@
+-#version 130
++#version 120
+ 
+ uniform mat4 projection;
+ 
+-in vec3 position;
+-out vec2 coords;
++attribute vec3 position;
++varying vec2 coords;
+ 
+ void main() {
+     vec4 pos = projection * vec4(position, 1.);
+     coords = gl_MultiTexCoord0.xy;
+     coords.y = 1. - coords.y;
+     gl_Position = pos;
+-}
+\ No newline at end of file
++}
+diff --git a/src/main/resources/assets/portalmod/shaders/gui/color_picker/hue.fsh b/src/main/resources/assets/portalmod/shaders/gui/color_picker/hue.fsh
+index 617ba127..905c598e 100644
+--- a/src/main/resources/assets/portalmod/shaders/gui/color_picker/hue.fsh
++++ b/src/main/resources/assets/portalmod/shaders/gui/color_picker/hue.fsh
+@@ -1,16 +1,15 @@
+-#version 130
++#version 120
+ 
+ uniform float saturation;
+ uniform float value;
+ 
+-in vec2 coords;
+-out vec4 color;
++varying vec2 coords;
+ 
+ vec3 hsv2rgb(float h, float s, float v);
+ 
+ void main() {
+     float h = (1 - coords.y) * 360;
+-    color = vec4(hsv2rgb(h, saturation, value), 1);
++    gl_FragColor = vec4(hsv2rgb(h, saturation, value), 1);
+ }
+ 
+ vec3 hsv2rgb(float h, float s, float v) {
+@@ -43,4 +42,4 @@ vec3 hsv2rgb(float h, float s, float v) {
+     }
+ 
+     return vec3(rr + m, gg + m, bb + m);
+-}
+\ No newline at end of file
++}
+diff --git a/src/main/resources/assets/portalmod/shaders/gui/color_picker/solid.fsh b/src/main/resources/assets/portalmod/shaders/gui/color_picker/solid.fsh
+index c48cdcb1..9ccc1216 100644
+--- a/src/main/resources/assets/portalmod/shaders/gui/color_picker/solid.fsh
++++ b/src/main/resources/assets/portalmod/shaders/gui/color_picker/solid.fsh
+@@ -1,16 +1,15 @@
+-#version 130
++#version 120
+ 
+ uniform float hue;
+ uniform float saturation;
+ uniform float value;
+ 
+-in vec2 coords;
+-out vec4 color;
++varying vec2 coords;
+ 
+ vec3 hsv2rgb(float h, float s, float v);
+ 
+ void main() {
+-    color = vec4(hsv2rgb(hue, saturation, value), 1);
++    gl_FragColor = vec4(hsv2rgb(hue, saturation, value), 1);
+ }
+ 
+ vec3 hsv2rgb(float h, float s, float v) {
+@@ -43,4 +42,4 @@ vec3 hsv2rgb(float h, float s, float v) {
+     }
+ 
+     return vec3(rr + m, gg + m, bb + m);
+-}
+\ No newline at end of file
++}
+diff --git a/src/main/resources/assets/portalmod/shaders/gui/color_picker/sv.fsh b/src/main/resources/assets/portalmod/shaders/gui/color_picker/sv.fsh
+index 5aa6d27e..6a428aae 100644
+--- a/src/main/resources/assets/portalmod/shaders/gui/color_picker/sv.fsh
++++ b/src/main/resources/assets/portalmod/shaders/gui/color_picker/sv.fsh
+@@ -1,11 +1,10 @@
+-#version 130
++#version 120
+ 
+ uniform float hue;
+ uniform float valMin;
+ uniform float valMax;
+ 
+-in vec2 coords;
+-out vec4 color;
++varying vec2 coords;
+ 
+ vec3 hsv2rgb(float h, float s, float v);
+ 
+@@ -13,7 +12,7 @@ void main() {
+     float h = hue;
+     float s = coords.x;
+     float v = coords.y * (valMax - valMin) + valMin;
+-    color = vec4(hsv2rgb(h, s, v), 1);
++    gl_FragColor = vec4(hsv2rgb(h, s, v), 1);
+ }
+ 
+ vec3 hsv2rgb(float h, float s, float v) {
+@@ -46,4 +45,4 @@ vec3 hsv2rgb(float h, float s, float v) {
+     }
+ 
+     return vec3(rr + m, gg + m, bb + m);
+-}
+\ No newline at end of file
++}
+diff --git a/src/main/resources/assets/portalmod/shaders/gui/color_picker/vertex.vsh b/src/main/resources/assets/portalmod/shaders/gui/color_picker/vertex.vsh
+index 28566362..5b0a033c 100644
+--- a/src/main/resources/assets/portalmod/shaders/gui/color_picker/vertex.vsh
++++ b/src/main/resources/assets/portalmod/shaders/gui/color_picker/vertex.vsh
+@@ -1,13 +1,13 @@
+-#version 130
++#version 120
+ 
+ uniform mat4 modelView;
+ uniform mat4 projection;
+ 
+-in vec3 position;
+-out vec2 coords;
++attribute vec3 position;
++varying vec2 coords;
+ 
+ void main() {
+     vec4 pos = projection * modelView * vec4(position, 1);
+     coords = gl_MultiTexCoord0.xy;
+     gl_Position = pos;
+-}
+\ No newline at end of file
++}
+diff --git a/src/main/resources/assets/portalmod/shaders/gui/loader/loader.vsh b/src/main/resources/assets/portalmod/shaders/gui/loader/loader.vsh
+index 923612fc..ce0417b3 100644
+--- a/src/main/resources/assets/portalmod/shaders/gui/loader/loader.vsh
++++ b/src/main/resources/assets/portalmod/shaders/gui/loader/loader.vsh
+@@ -1,10 +1,10 @@
+-#version 130
++#version 120
+ 
+-in vec3 position;
++attribute vec3 position;
+ 
+ varying vec2 uv;
+ 
+ void main() {
+     gl_Position = vec4(position, 1.);
+     uv = gl_MultiTexCoord0.xy;
+-}
+\ No newline at end of file
++}
+diff --git a/src/main/resources/assets/portalmod/shaders/portal/frame.fsh b/src/main/resources/assets/portalmod/shaders/portal/frame.fsh
+index 185f5e3f..f7cc6048 100644
+--- a/src/main/resources/assets/portalmod/shaders/portal/frame.fsh
++++ b/src/main/resources/assets/portalmod/shaders/portal/frame.fsh
+@@ -5,12 +5,16 @@ uniform int frameCount;
+ uniform int frameIndex;
+ 
+ varying vec2 texCoord;
++varying float clipDistance;
+ 
+ void main() {
++    if(clipDistance < 0.)
++        discard;
++
+     vec2 uv = texCoord;
+     uv.y /= float(frameCount);
+     uv.x = 1. - uv.x;
+ 
+     uv.y += float(frameIndex) / float(frameCount);
+     gl_FragColor = texture2D(texture, uv);
+-}
+\ No newline at end of file
++}
+diff --git a/src/main/resources/assets/portalmod/shaders/portal/highlight.fsh b/src/main/resources/assets/portalmod/shaders/portal/highlight.fsh
+index 445f5bf6..b272c403 100644
+--- a/src/main/resources/assets/portalmod/shaders/portal/highlight.fsh
++++ b/src/main/resources/assets/portalmod/shaders/portal/highlight.fsh
+@@ -4,11 +4,15 @@ uniform sampler2D texture;
+ uniform float intensity;
+ 
+ varying vec2 texCoord;
++varying float clipDistance;
+ 
+ void main() {
++    if(clipDistance < 0.)
++        discard;
++
+     gl_FragDepth = gl_FragCoord.z - 0.00001 * gl_FragCoord.w;
+     gl_FragColor = texture2D(texture, texCoord);
+ 
+     if(gl_FrontFacing)
+         gl_FragColor.a *= smoothstep(0., 1., (intensity - 2.) / 2.);
+-}
+\ No newline at end of file
++}
+diff --git a/src/main/resources/assets/portalmod/shaders/portal/mask.fsh b/src/main/resources/assets/portalmod/shaders/portal/mask.fsh
+index 1c75fdbf..c01a794a 100644
+--- a/src/main/resources/assets/portalmod/shaders/portal/mask.fsh
++++ b/src/main/resources/assets/portalmod/shaders/portal/mask.fsh
+@@ -3,8 +3,12 @@
+ uniform sampler2D texture;
+ 
+ varying vec2 texCoord;
++varying float clipDistance;
+ 
+ void main() {
++    if(clipDistance < 0.)
++        discard;
++
+     gl_FragColor = texture2D(texture, texCoord);
+ 
+     if(gl_FragCoord.z < .95) {
+@@ -14,4 +18,4 @@ void main() {
+     } else {
+         gl_FragDepth = gl_FragCoord.z;
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/src/main/resources/assets/portalmod/shaders/portal/vertex.vsh b/src/main/resources/assets/portalmod/shaders/portal/vertex.vsh
+index 7284b4ff..5e63682e 100644
+--- a/src/main/resources/assets/portalmod/shaders/portal/vertex.vsh
++++ b/src/main/resources/assets/portalmod/shaders/portal/vertex.vsh
+@@ -1,4 +1,4 @@
+-#version 130
++#version 120
+ 
+ attribute vec4 position;
+ 
+@@ -10,12 +10,13 @@ uniform vec3 clipVec;
+ uniform vec3 clipPos;
+ 
+ varying vec2 texCoord;
++varying float clipDistance;
+ 
+ void main() {
+     vec4 worldPos = model * position;
+     vec4 outPos = projection * (view * worldPos);
+     texCoord = 1. - gl_MultiTexCoord0.xy;
++    clipDistance = (clipPlaneEnabled != 0) ? dot(worldPos.xyz - clipPos, clipVec) : 1.;
+ 
+     gl_Position = outPos;
+-    gl_ClipDistance[0] = (clipPlaneEnabled != 0) ? dot(worldPos.xyz - clipPos, clipVec) : 1.;
+-}
+\ No newline at end of file
++}

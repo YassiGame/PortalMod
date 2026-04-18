@@ -23,6 +23,12 @@ base {
     archivesName = 'portalmod'
 }
 
+def isMacArm64 = System.getProperty('os.name').toLowerCase(java.util.Locale.ROOT).contains('mac') &&
+        ['aarch64', 'arm64'].contains(System.getProperty('os.arch').toLowerCase(java.util.Locale.ROOT))
+def lwjglVersion = '3.3.1'
+def lwjglModules = ['lwjgl', 'lwjgl-glfw', 'lwjgl-jemalloc', 'lwjgl-openal', 'lwjgl-opengl', 'lwjgl-stb', 'lwjgl-tinyfd']
+def macArm64LwjglNativeDir = layout.buildDirectory.dir('lwjgl-natives/macos-arm64')
+
 java {
     toolchain.languageVersion = JavaLanguageVersion.of(8)
 }
@@ -40,6 +46,11 @@ minecraft {
             workingDirectory project.file('run')
             property 'forge.logging.markers', 'REGISTRIES'
             property 'forge.logging.console.level', 'debug'
+
+            if (isMacArm64) {
+                jvmArg "-Dorg.lwjgl.librarypath=${macArm64LwjglNativeDir.get().asFile.absolutePath}"
+                jvmArg "-Djava.library.path=${macArm64LwjglNativeDir.get().asFile.absolutePath}"
+            }
 
             mods {
                 portalmod {
@@ -75,9 +86,49 @@ repositories {
 //    maven { url = 'https://repo.spongepowered.org/maven' } // mixin
 }
 
+configurations {
+    macArm64LwjglNatives
+}
+
+configurations.configureEach {
+    if (isMacArm64) {
+        resolutionStrategy.eachDependency { details ->
+            if (details.requested.group == 'org.lwjgl' && lwjglModules.contains(details.requested.name)) {
+                details.useVersion lwjglVersion
+                details.because 'Minecraft 1.16.5 ships Intel-only macOS LWJGL natives; Apple Silicon needs arm64 natives.'
+            }
+        }
+    }
+}
+
 dependencies {
     minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
     annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+
+    if (isMacArm64) {
+        lwjglModules.each { module ->
+            macArm64LwjglNatives "org.lwjgl:${module}:${lwjglVersion}:natives-macos-arm64"
+            runtimeOnly "org.lwjgl:${module}:${lwjglVersion}:natives-macos-arm64"
+        }
+    }
+}
+
+tasks.register('extractMacArm64LwjglNatives', Copy) {
+    onlyIf { isMacArm64 }
+    from { configurations.macArm64LwjglNatives.collect { zipTree(it) } }
+    include '**/*.dylib'
+    eachFile { details ->
+        details.path = details.name
+    }
+    includeEmptyDirs = false
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    into macArm64LwjglNativeDir
+}
+
+tasks.withType(JavaExec).configureEach {
+    if (isMacArm64) {
+        dependsOn tasks.named('extractMacArm64LwjglNatives')
+    }
 }
 
 // This block of code expands all declared replace properties in the specified resource targets.
